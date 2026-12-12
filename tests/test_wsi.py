@@ -36,3 +36,22 @@ def test_wsi_extraction_records_physical_resolution_gamma_and_coordinates(tmp_pa
         assert handle.attrs["pixel_encoding"] == "rgb_uint8_gamma_0.9"
         expected = np.rint(255*np.power(np.array([130, 60, 120])/255, .9)).astype(np.uint8)
         np.testing.assert_array_equal(handle["patches"][0, 0, 0], expected)
+
+
+def test_cgci_tissue_cutoff_resets_at_the_next_level():
+    from preprocess.process_svs import cgci_patches
+
+    class Slide(FakeSlide):
+        level_dimensions = [(224 + 89 * 100, 224), (224 + 89 * 98, 224)]
+
+        def read_region(self, xy, level, size):
+            # At level zero the first 100 candidates have 7% tissue.
+            region = Image.new("RGB", size, (180, 180, 180))
+            height = 16 if level == 0 and xy[0] < 89 * 100 else 224
+            region.paste((130, 60, 120), (0, 0, 224, height))
+            return region
+
+    specs = [(1, 2., 224, None), (0, 1., 224, None)]
+    positions = [coord for _, coord in cgci_patches(Slide(), np.ones((8, 8), bool), specs)]
+    assert len(positions) == 100
+    assert positions[-1] == (89 * 100, 0, 0, 1.)

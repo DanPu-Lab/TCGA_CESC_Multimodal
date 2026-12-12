@@ -14,6 +14,12 @@ def fast_cpu():
 @pytest.mark.parametrize("mode", ["image", "gene", "early_fusion", "late_fusion"])
 def test_forward_and_valid_probabilities_without_downloading_weights(mode):
     model = build_model(mode, 8, pretrained=False).eval()
+    if mode != "gene":
+        encoder = model.resnet if mode == "image" else model.image_encoder
+        params = list(encoder.parameters())
+        assert len(params) > 20
+        assert not any(p.requires_grad for p in params[:-20])
+        assert all(p.requires_grad for p in params[-20:])
     image, gene, label = torch.randn(2, 2, 3, 32, 32), torch.randn(2, 8), torch.tensor([0, 1])
     batch = ((image, label) if mode == "image" else (gene, label) if mode == "gene"
              else (image, gene, label))
@@ -56,3 +62,14 @@ def test_grad_cam_produces_one_map_per_patch():
     assert maps.shape == (2, 64, 64)
     assert np.isfinite(maps).all()
     assert maps.min() >= 0 and maps.max() <= 1
+
+
+def test_display_uses_tissue_rich_patch():
+    import config
+    from analysis.gradcam_analysis import display_patch
+    rgb = np.ones((2, 32, 32, 3), dtype=np.float32)
+    rgb[1] = [.7, .2, .6]
+    batch = torch.tensor((rgb - config.IMAGENET_MEAN) / config.IMAGENET_STD).permute(0, 3, 1, 2)
+    pos, coverage, patch = display_patch(batch)
+    assert pos == 1 and coverage == 1
+    np.testing.assert_allclose(patch, rgb[1], atol=1/255)

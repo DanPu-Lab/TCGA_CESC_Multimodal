@@ -37,6 +37,14 @@ def test_patient_overlap_and_duplicates_fail():
         check_partitions(["a", "a"], ["b"])
 
 
+def test_different_specimens_of_one_participant_cannot_cross_folds():
+    with pytest.raises(ValueError, match="overlap"):
+        check_partitions(["TCGA-XX-0001-01A"], ["tcga-xx-0001-01Z-00-DX1"])
+    with pytest.raises(ValueError, match="Duplicated"):
+        check_partitions(["TCGA-XX-0001", "TCGA-XX-0001-01A"], ["TCGA-XX-0002"])
+    check_partitions(["TCGA-XX-0001-01A"], ["TCGA-XX-0002-01A"])
+
+
 def test_frozen_bags_are_shared_unique_and_patient_specific():
     first = fixed_indices("patient-a", 100, cohort="cgci")
     np.testing.assert_array_equal(first, fixed_indices("patient-a", 100, cohort="cgci"))
@@ -110,6 +118,23 @@ def test_external_eligibility_tracks_overlapping_reasons_without_score_cutoff():
     assert audit.non_C1_C2.sum() == 1 and audit.BestCall_argmax_discordant.sum() == 2
     sensitive, _ = select_cohort(manifest, calls, require_agreement=False)
     assert sensitive.sample_id.tolist() == ["a", "b", "d"]
+
+
+def test_xena_matches_patient_keys_and_checks_conflicts(tmp_path):
+    from preprocess.organize_data import reference_labels
+    path = tmp_path / "calls.tsv"
+    table = pd.DataFrame({"sample": ["TCGA-XX-0002-01", "TCGA-XX-0001-01", "TCGA-XX-0001-02"],
+                          "Subtype_Immune_Model_Based": ["IFN-gamma Dominant (Immune C2)",
+                                                         "Wound Healing (Immune C1)", "C1"]})
+    table.to_csv(path, sep="\t", index=False)
+    manifest = pd.DataFrame({"sample_id": ["TCGA-XX-0001", "TCGA-XX-0002"]})
+    assert reference_labels(manifest, path).tolist() == [0, 1]
+    with pytest.raises(ValueError, match="disagree"):
+        reference_labels(manifest.assign(label=[1, 0]), path)
+    table.loc[2, "Subtype_Immune_Model_Based"] = "C3"
+    table.to_csv(path, sep="\t", index=False)
+    with pytest.raises(ValueError, match="Conflicting"):
+        reference_labels(manifest, path)
 
 
 def test_duplicate_tpm_is_aggregated_before_log1p(tmp_path):

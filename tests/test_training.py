@@ -60,6 +60,8 @@ def test_cv_reports_saved_best_epoch_not_last_epoch(data, tmp_path, monkeypatch)
 
 def test_external_dataset_cannot_fit_scaler(data):
     root, ids, frame = data
+    with pytest.raises(ValueError, match="evaluation-only"):
+        PatientDataset(ids[:8], "gene", True, data_dir=root, cohort="cgci")
     with pytest.raises(ValueError, match="saved TCGA training scaler"):
         PatientDataset(ids[8:], "gene", False, data_dir=root, cohort="cgci")
 
@@ -73,3 +75,26 @@ def test_evaluation_image_bag_is_unchanged_across_model_modes(data):
     a = PatientDataset([ids[8]], "image", False, data_dir=root, cohort="cgci")[0][0]
     b = PatientDataset([ids[8]], "early_fusion", False, scaler, data_dir=root, cohort="cgci")[0][0]
     torch.testing.assert_close(a, b, rtol=0, atol=0)
+
+
+def test_final_budget_uses_five_disjoint_training_folds(tmp_path):
+    ids = list("abcdefghij")
+    for i, epoch in enumerate([6, 8, 1, 5, 12]):
+        folder = tmp_path / f"gene_model/fold_{i}"
+        folder.mkdir(parents=True)
+        path = folder / "run_metadata.json"
+        meta = {"stage": "cv", "mode": "gene", "pretrained": True,
+                "training_ids": ids[:2*i] + ids[2*i+2:], "evaluation_ids": ids[2*i:2*i+2],
+                "epoch_selection": "training_fold_validation_AUROC",
+                "selected_epoch": epoch, "max_epochs": 50}
+        path.write_text(json.dumps(meta))
+    epochs = engine.cv_epoch_budget(tmp_path, "gene", ids, True)
+    assert np.median(epochs) == 6
+    meta.update(training_ids=ids[2:], evaluation_ids=ids[:2])
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="exactly once"):
+        engine.cv_epoch_budget(tmp_path, "gene", ids, True)
+    meta["evaluation_ids"] = ["held-out", "other"]
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="unknown"):
+        engine.cv_epoch_budget(tmp_path, "gene", ids, True)

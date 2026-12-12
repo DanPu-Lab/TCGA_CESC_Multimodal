@@ -10,9 +10,19 @@ import torch.nn.functional as F
 import matplotlib.pyplot as plt
 import config
 from pipeline.artifacts import load_checkpoint
-from pipeline.data import read_ids, read_labels
+from pipeline.data import read_ids
 from pipeline.dataset import PatientDataset, loader
 from pipeline.engine import predict
+from preprocess.process_svs import create_tissue_mask
+
+
+def display_patch(images):
+    """Choose the most tissue-rich patch in the fixed bag for the illustration."""
+    rgb = images.permute(0, 2, 3, 1).numpy() * config.IMAGENET_STD + config.IMAGENET_MEAN
+    pixels = np.rint(255 * rgb.clip(0, 1)).astype(np.uint8)
+    fractions = np.array([create_tissue_mask(p).mean() for p in pixels])
+    index = int(fractions.argmax())
+    return index, float(fractions[index]), pixels[index] / 255.
 
 
 def make_cams(model, images, target_class):
@@ -43,7 +53,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--per-class", type=int, default=4)
+    parser.add_argument("--colormap", choices=("viridis", "jet"), default="viridis")
+    parser.add_argument("--min-tissue", type=float, default=.05)
     args = parser.parse_args()
+    if not 0 <= args.min_tissue <= 1 or args.per_class < 1:
+        parser.error("Invalid minimum tissue fraction or patient count")
     model, _, meta = load_checkpoint(args.checkpoint, "image", config.DEVICE)
     ids = read_ids(Path(config.DATA_DIR) / "splits/test_ids.csv")
     if meta.get("stage") != "final" or set(ids) != set(meta["evaluation_ids"]):
@@ -53,20 +67,28 @@ def main():
     correct = pred.loc[(pred.pred_prob_C2 > .5).astype(int) == pred.true]
     rng = np.random.default_rng(args.seed)
     selected = []
+    displayed = {}
     for label in [0, 1]:
         eligible = correct.loc[correct.true == label, "sample_id"].to_numpy()
-        if len(eligible) < args.per_class:
-            raise ValueError("Insufficient correctly classified cases for the requested stratified display")
-        selected.extend(rng.choice(eligible, args.per_class, replace=False).tolist())
+        count = 0
+        for sid in rng.permutation(eligible):
+            pos, fraction, _ = display_patch(ds[ids.index(sid)][0])
+            if fraction < args.min_tissue:
+                continue
+            selected.append(sid)
+            displayed[sid] = {"bag_index": pos, "tissue_fraction": fraction}
+            count += 1
+            if count == args.per_class:
+                break
+        if count != args.per_class:
+            raise ValueError(f"Too few correct C{label+1} cases with adequate tissue")
     args.output.mkdir(parents=True, exist_ok=False)
     for sid in selected:
         images, label = ds[ids.index(sid)]
         cams = make_cams(model, images.unsqueeze(0).to(config.DEVICE), int(label))
         np.savez_compressed(args.output / f"{sid}_cams.npz", cams=cams)
-        # Display the first frozen patch; save every patch CAM for inspection.
-        raw = images[0].permute(1, 2, 0).numpy() * config.IMAGENET_STD + config.IMAGENET_MEAN
-        raw = np.clip(raw, 0, 1)
-        overlay = .6*raw + .4*plt.get_cmap("jet")(cams[0])[..., :3]
+        pos, _, raw = display_patch(images)
+        overlay = .6*raw + .4*plt.get_cmap(args.colormap)(cams[pos])[..., :3]
         fig, axes = plt.subplots(1, 2, figsize=(6, 3))
         axes[0].imshow(raw); axes[1].imshow(overlay)
         for ax in axes:
@@ -76,7 +98,8 @@ def main():
         plt.close(fig)
     (args.output / "selection.json").write_text(json.dumps(
         {"case_ids": selected, "seed": args.seed, "correct_predictions_only": True,
-         "colormap": "jet", "opacity": .4, "percentile_normalisation": [5, 95],
+         "displayed_patches": displayed, "min_tissue": args.min_tissue,
+         "colormap": args.colormap, "opacity": .4, "percentile_normalisation": [5, 95],
          "scope": "unimodal image attribution, not cell-type or causal validation"}, indent=2), encoding="utf8")
 
 

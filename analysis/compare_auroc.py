@@ -17,7 +17,7 @@ def main():
     rows = []
     for fusion in ("late_fusion", "early_fusion"):
         for baseline in ("image", "gene"):
-            a, b = [pd.read_csv(args.prediction_directory / f"{m}_predictions.csv")
+            a, b = [pd.read_csv(args.prediction_directory / f"{m}_predictions.csv", dtype={"sample_id": str})
                     for m in (fusion, baseline)]
             y, first, second = align_prediction_tables(a, b)
             rows.append({"model": fusion, "baseline": baseline,
@@ -32,6 +32,10 @@ def main():
             ax.bar(i, row.difference, color="#748A82")
             ax.vlines(i, row.ci_low, row.ci_high, color="black")
             ax.hlines([row.ci_low, row.ci_high], i-.06, i+.06, color="black")
+            stars = sum(row.p_two_sided < cut for cut in (.05, .01, .001))
+            ax.annotate("*" * stars if stars else "ns", (i, max(row.ci_high, row.difference)),
+                        xytext=(0, 3), textcoords="offset points", ha="center")
+        ax.margins(y=.15)
         ax.axhline(0, color="black", linewidth=1)
         ax.set_xticks(range(len(table)), [f"{r.model} vs {r.baseline}" for r in table.itertuples()],
                       rotation=30, ha="right")

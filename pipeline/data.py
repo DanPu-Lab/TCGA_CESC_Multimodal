@@ -13,6 +13,23 @@ import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
 
+def patient_ids(values):
+    """Derive participant keys for checks and joins while retaining raw file IDs."""
+    ids = pd.Series(values, dtype="string").str.strip()
+    if ids.isna().any() or ids.eq("").any():
+        raise ValueError("Missing patient identifier")
+    tcga = ids.str.match(r"(?i)^TCGA-")
+    if tcga.any():
+        barcode = ids[tcga].str.upper().str.extract(
+            r"^(TCGA-[A-Z0-9]{2}-[A-Z0-9]{4})(?:-|$)", expand=False)
+        if barcode.isna().any():
+            raise ValueError("Invalid TCGA participant barcode")
+        ids.loc[tcga] = barcode
+    if ids.duplicated().any():
+        raise ValueError("Duplicated patient IDs. Expected one curated row per patient")
+    return ids
+
+
 def read_ids(path):
     frame = pd.read_csv(path, dtype={"sample_id": str})
     if "sample_id" not in frame:
@@ -29,6 +46,7 @@ def read_labels(data_dir):
         raise ValueError("Labels require sample_id and label columns")
     if frame.sample_id.isna().any() or frame.sample_id.duplicated().any():
         raise ValueError("Patient labels must be unique and nonmissing")
+    patient_ids(frame.sample_id)
     if not frame.label.isin([0, 1]).all():
         raise ValueError("Only reference labels C1=0 and C2=1 are supported")
     return frame.set_index("sample_id").label.astype(int)
@@ -47,10 +65,7 @@ def read_expression(data_dir):
 
 
 def check_partitions(train_ids, evaluation_ids, allowed_ids=None):
-    for ids in (train_ids, evaluation_ids):
-        if len(ids) != len(set(ids)):
-            raise ValueError("Duplicated patient IDs within a partition")
-    if set(train_ids) & set(evaluation_ids):
+    if set(patient_ids(train_ids)) & set(patient_ids(evaluation_ids)):
         raise ValueError("Patient overlap between training and evaluation")
     if allowed_ids is not None and not (set(train_ids) | set(evaluation_ids)) <= set(allowed_ids):
         raise ValueError("Partition includes unknown patients")

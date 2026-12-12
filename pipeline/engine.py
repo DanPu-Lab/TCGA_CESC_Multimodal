@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 from torch import nn
 import config
-from pipeline.data import read_ids, read_labels, read_expression, check_partitions, manifest_metadata
+from pipeline.data import read_ids, read_labels, check_partitions, manifest_metadata
 from pipeline.dataset import PatientDataset, loader, make_loaders
 from pipeline.metrics import classification_metrics
 from pipeline.artifacts import save_checkpoint
@@ -92,7 +92,31 @@ def class_weights(labels):
     return torch.tensor(len(labels) / (2 * counts), dtype=torch.float32)
 
 
-def fit(mode, train_ids, evaluation_ids, output, epochs, pretrained=True, final=False):
+def cv_epoch_budget(root, mode, outer_train, pretrained):
+    """Use one early-stopped AUROC optimum from each training-only fold."""
+    epochs, validation_ids = [], []
+    for fold in range(5):
+        path = root / f"{mode}_model/fold_{fold}/run_metadata.json"
+        meta = json.loads(path.read_text(encoding="utf8"))
+        train, val = meta["training_ids"], meta["evaluation_ids"]
+        check_partitions(train, val, outer_train)
+        if (not train or not val or set(train + val) != set(outer_train)
+                or meta["stage"] != "cv" or meta["pretrained"] != pretrained
+                or meta.get("mode", mode) != mode
+                or meta["epoch_selection"] != "training_fold_validation_AUROC"):
+            raise ValueError(f"CV run does not match final training: {path}")
+        epoch = meta["selected_epoch"]
+        if not isinstance(epoch, int) or not 1 <= epoch <= meta["max_epochs"]:
+            raise ValueError(f"Invalid selected epoch: {path}")
+        validation_ids.extend(val)
+        epochs.append(epoch)
+    if sorted(validation_ids) != sorted(outer_train):
+        raise ValueError("Every training patient must be validated exactly once")
+    return epochs
+
+
+def fit(mode, train_ids, evaluation_ids, output, epochs, pretrained=True, final=False,
+        cv_epochs=None):
     seed_all(config.RANDOM_SEED)
     labels = read_labels(config.DATA_DIR)
     check_partitions(train_ids, evaluation_ids, labels.index)
@@ -112,14 +136,18 @@ def fit(mode, train_ids, evaluation_ids, output, epochs, pretrained=True, final=
                  else nn.CrossEntropyLoss(weight=weight))
     optimizer = torch.optim.Adam(model.parameters(), lr=config.LEARNING_RATE,
                                  weight_decay=config.WEIGHT_DECAY)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
+    period = config.CV_EPOCHS[mode]
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=period, eta_min=1e-6)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
     meta = manifest_metadata(train_ids, evaluation_ids, scaler.genes if scaler else [])
-    meta.update(input_dim=input_dim, stage="final" if final else "cv",
+    meta.update(mode=mode, input_dim=input_dim, stage="final" if final else "cv",
+                scheduler_t_max=period, patience=None if final else config.PATIENCE,
                 seed=config.RANDOM_SEED, max_epochs=epochs,
                 epoch_selection="predeclared_fixed_budget" if final else "training_fold_validation_AUROC",
                 pretrained=pretrained)
+    if cv_epochs is not None:
+        meta.update(epoch_selection="median_cv_best_epoch", cv_best_epochs=cv_epochs)
     best_auc, stale, history, best_row = -np.inf, 0, [], None
     for epoch in range(1, epochs + 1):
         loss = train_epoch(model, tr, criterion, optimizer, mode, config.DEVICE)
@@ -155,25 +183,29 @@ def fit(mode, train_ids, evaluation_ids, output, epochs, pretrained=True, final=
 
 def training_main(mode, stage="final"):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--epochs", type=int, help="Final budget fixed using training-only CV; required for final fitting")
+    parser.add_argument("--epochs", type=int, help="Override the default with a prespecified training budget")
     parser.add_argument("--fold", type=int, choices=range(5))
     parser.add_argument("--no-pretrained", action="store_true", help="For smoke tests, not the stated ImageNet protocol")
     args = parser.parse_args()
-    if stage == "final" and (args.epochs is None or args.epochs < 1):
-        parser.error("--epochs must be fixed from training-only CV before opening the held-out test set")
+    if stage == "final" and args.fold is not None:
+        parser.error("--fold applies only to cross-validation")
+    if args.epochs is not None and not 1 <= args.epochs <= config.NUM_EPOCHS:
+        parser.error(f"--epochs must be in 1..{config.NUM_EPOCHS}")
     epochs = args.epochs or config.CV_EPOCHS[mode]
-    if epochs < 1:
-        parser.error("--epochs must be positive")
     train_ids = read_ids(Path(config.DATA_DIR) / "splits/train_ids.csv")
     test_ids = read_ids(Path(config.DATA_DIR) / "splits/test_ids.csv")
     check_partitions(train_ids, test_ids)
+    root = Path(config.RESULT_DIR) / "cross_validation_80percent"
     if stage == "final":
+        cv_epochs = None
+        if args.epochs is None:
+            cv_epochs = cv_epoch_budget(root, mode, train_ids, not args.no_pretrained)
+            epochs = int(np.median(cv_epochs))
         fit(mode, train_ids, test_ids, Path(config.RESULT_DIR) / f"{mode}_model",
-            epochs, not args.no_pretrained, final=True)
+            epochs, not args.no_pretrained, final=True, cv_epochs=cv_epochs)
         return
     folds, records = ([args.fold] if args.fold is not None else range(5)), []
     for fold in folds:
-        root = Path(config.RESULT_DIR) / "cross_validation_80percent"
         tr = read_ids(root / f"splits/fold_{fold}_train_ids.csv")
         val = read_ids(root / f"splits/fold_{fold}_val_ids.csv")
         check_partitions(tr, val, train_ids)

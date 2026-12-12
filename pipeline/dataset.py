@@ -15,6 +15,8 @@ class PatientDataset(Dataset):
                  data_dir=None, expression=None, cohort="tcga", bag_size=None, frozen_bags=None):
         if mode not in MODES:
             raise ValueError(mode)
+        if cohort not in ("tcga", "cgci") or (cohort == "cgci" and is_train):
+            raise ValueError("Training is restricted to TCGA. CGCI is evaluation-only.")
         self.data_dir = Path(data_dir or config.DATA_DIR)
         self.sample_ids = list(sample_ids)
         self.mode, self.is_train, self.cohort = mode, is_train, cohort

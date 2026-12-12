@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2_contingency, fisher_exact, MonteCarloMethod
 from pipeline.data import read_labels
+from analysis.clinical_data import align_patients, read_clinical
 import config
 
 RESPONSE_MAP = {"cr": "CR", "complete response": "CR", "complete remission/response": "CR",
@@ -25,12 +26,13 @@ def normalise_response(value):
 def response_table(records, reference_labels):
     if not {"sample_id", "response"} <= set(records) or records.sample_id.duplicated().any():
         raise ValueError("Require one explicitly curated response per patient; do not count timeline rows as patients")
-    joined = records.merge(reference_labels.rename("label"), left_on="sample_id", right_index=True,
-                            validate="one_to_one", how="inner")
+    joined = align_patients(records, reference_labels)
     joined["standardised_response"] = joined.response.map(normalise_response)
     included = joined.dropna(subset=["standardised_response"])
     table = pd.crosstab(included.label, included.standardised_response).reindex(index=[0, 1], fill_value=0)
-    table = table.reindex(columns=[c for c in ["CR", "PR", "SD", "PD"] if c in table], fill_value=0)
+    if "PD" in table:
+        raise ValueError("Progressive disease is outside the three-category endpoint. Review the curated cohort.")
+    table = table.reindex(columns=[c for c in ["CR", "PR", "SD"] if c in table], fill_value=0)
     if (table.sum(axis=1) == 0).any() or table.shape[1] < 2:
         raise ValueError("Insufficient response categories or reference subtypes")
     return table, joined
@@ -56,11 +58,16 @@ def main():
     parser.add_argument("--data-dir", default=config.DATA_DIR)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    table, audit = response_table(pd.read_csv(args.responses), read_labels(args.data_dir))
+    records = read_clinical(args.responses)
+    if "response" not in records:
+        records = records.rename(columns={"MEASURE_OF_RESPONSE": "response"})
+    table, audit = response_table(records, read_labels(args.data_dir))
     chi, p, dof, expected = chi2_contingency(table.to_numpy(), correction=False)
     stats = {"chi_square": float(chi), "p_pearson": float(p), "dof": int(dof),
              "expected_cells_below_5": int((expected < 5).sum()), "n_patients": int(table.to_numpy().sum()),
-             "label_source": "pre_existing_reference_subtypes; not model predictions"}
+             "unmatched_patients": len(records) - len(audit),
+             "missing_or_unrecognised": int(audit.standardised_response.isna().sum()),
+             "label_source": "pre_existing_reference_subtypes"}
     if (expected < 5).any():
         exact = fisher_exact(table.to_numpy(), method=MonteCarloMethod(
             n_resamples=100000, rng=np.random.default_rng(123)))

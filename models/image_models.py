@@ -1,15 +1,12 @@
-import torch
 import torch.nn as nn
-import torchvision.models as models
+from models.backbone import image_backbone
+
 
 class ImageModel(nn.Module):
     def __init__(self, num_classes=2, pretrained=True):
         super().__init__()
-        self.resnet = models.resnet50(weights='IMAGENET1K_V1' if pretrained else None)
-        self.feature_dim = self.resnet.fc.in_features
-        for param in list(self.resnet.parameters())[:-20]:
-            param.requires_grad = False
-        self.resnet = nn.Sequential(*list(self.resnet.children())[:-1])
+        self.resnet = image_backbone(pretrained)
+        self.feature_dim = 2048
         self.attention = nn.Sequential(
             nn.Linear(self.feature_dim, 256), nn.Tanh(), nn.Linear(256, 1), nn.Softmax(dim=1)
         )

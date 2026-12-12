@@ -9,7 +9,8 @@ import pandas as pd
 
 def select_cohort(manifest, calls, require_agreement=True):
     required = {"sample_id", "rna_path", "wsi_path"}
-    if not required <= set(manifest) or manifest.sample_id.duplicated().any():
+    if (not required <= set(manifest) or manifest.empty or manifest[list(required)].isna().any().any()
+            or manifest.sample_id.duplicated().any()):
         raise ValueError("Paired, cervical-cancer-only manifest needs unique sample_id,rna_path,wsi_path")
     if "SampleIDs" in calls and "sample_id" not in calls:
         calls = calls.rename(columns={"SampleIDs": "sample_id"})
@@ -18,7 +19,7 @@ def select_cohort(manifest, calls, require_agreement=True):
     if calls.sample_id.duplicated().any() or set(calls.sample_id) != set(manifest.sample_id):
         raise ValueError("Classifier output must correspond exactly to the paired input patients")
     joined = manifest.merge(calls, on="sample_id", validate="one_to_one")
-    scores = joined[list(map(str, range(1, 7)))].to_numpy(dtype=float)
+    scores = joined[list(map(str, range(1, 7)))].to_numpy(dtype=float, copy=True)
     if not np.isfinite(scores).all() or (scores < 0).any() or (scores.sum(1) <= 0).any():
         raise ValueError("Invalid classifier scores")
     scores /= scores.sum(1, keepdims=True)
@@ -42,7 +43,9 @@ def main():
     parser.add_argument("--bestcall-only", action="store_true", help="Explicit sensitivity analysis including discordant C1/C2 BestCall cases")
     parser.add_argument("--expected-count", type=int)
     args = parser.parse_args()
-    kept, audit = select_cohort(pd.read_csv(args.manifest), pd.read_csv(args.classifier_output),
+    ids = {"sample_id": str, "SampleIDs": str}
+    kept, audit = select_cohort(pd.read_csv(args.manifest, dtype=ids),
+                                pd.read_csv(args.classifier_output, dtype=ids),
                                 not args.bestcall_only)
     if args.expected_count is not None and len(kept) != args.expected_count:
         raise ValueError(f"Expected {args.expected_count} retained cases, obtained {len(kept)}; do not alter labels to force counts")

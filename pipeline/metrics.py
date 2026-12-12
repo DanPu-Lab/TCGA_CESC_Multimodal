@@ -75,7 +75,7 @@ def metric_intervals(labels, probabilities, n_resamples=1000, seed=123):
 def align_prediction_tables(first, second):
     needed = {"sample_id", "true", "pred_prob_C2"}
     for frame in (first, second):
-        if not needed <= set(frame) or frame.sample_id.duplicated().any():
+        if not needed <= set(frame) or frame.sample_id.isna().any() or frame.sample_id.duplicated().any():
             raise ValueError("Prediction tables need unique sample_id, true and pred_prob_C2")
     if set(first.sample_id) != set(second.sample_id):
         raise ValueError("Paired comparisons require exactly the same patients")

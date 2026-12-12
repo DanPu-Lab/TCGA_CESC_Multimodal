@@ -23,7 +23,7 @@ def read_tpm(path):
 
 
 def prepare(manifest, output, ordered_genes=None, expected_genes=None):
-    manifest = pd.read_csv(manifest)
+    manifest = pd.read_csv(manifest, dtype={"sample_id": str})
     if not {"sample_id", "rna_path"} <= set(manifest) or manifest.sample_id.duplicated().any():
         raise ValueError("Manifest requires one sample_id/rna_path row per patient")
     if manifest.sample_id.isna().any() or len(manifest) == 0:

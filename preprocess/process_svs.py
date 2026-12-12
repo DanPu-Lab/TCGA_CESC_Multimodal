@@ -51,7 +51,70 @@ def tcga_specs(slide, objective_power=None):
     return result
 
 
+def cgci_patches(slide, mask, specs):
+    """Screen a complete level before deciding whether to sample another."""
+    total = 0
+    gamma = np.rint(255 * np.power(np.arange(256) / 255., .9)).astype(np.uint8)
+    for level, downsample, size, _ in specs:
+        width, height = slide.level_dimensions[level]
+        # Nearest-neighbour mask lookup without a full-slide allocation.
+        mx = np.arange(width, dtype=np.int64) * mask.shape[1] // width
+        my = np.arange(height, dtype=np.int64) * mask.shape[0] // height
+        rows = np.bincount(my, minlength=mask.shape[0])
+        cols = np.bincount(mx, minlength=mask.shape[1])
+        stride = dynamic_stride((rows @ mask @ cols) / (width * height))
+        accepted = misses = 0
+        for x in range(0, width - size + 1, stride):
+            for y in range(0, height - size + 1, stride):
+                if accepted >= config.MIN_PATCHES and misses > 200:
+                    return
+                misses += 1
+                if not mask[my[y + size // 2], mx[x + size // 2]]:
+                    continue
+                x0, y0 = x * int(downsample), y * int(downsample)
+                with slide.read_region((x0, y0), level, (size, size)) as region:
+                    patch = gamma[np.asarray(region)[..., :3]]
+                if patch.mean() > 230:
+                    continue
+                hsv = cv2.cvtColor(patch, cv2.COLOR_RGB2HSV)
+                fraction = ((hsv[..., 1] > 20) & (hsv[..., 2] > 30)).mean()
+                cutoff = .10 if accepted < config.MIN_PATCHES else .05
+                if fraction <= cutoff:
+                    continue
+                yield patch, (x0, y0, level, downsample)
+                accepted += 1
+                misses = 0
+        total += accepted
+        if total >= config.MIN_PATCHES:
+            break
+
+
+def tcga_patches(slide, mask, specs):
+    width, height = slide.dimensions
+    seen = set()
+    for cutoff in (.10, .05):
+        for level, ds, source_size, _ in specs:
+            extent = round(source_size * slide.level_downsamples[level])
+            stride = max(1, round(dynamic_stride(mask.mean()) * ds))
+            for y in range(0, height - extent + 1, stride):
+                for x in range(0, width - extent + 1, stride):
+                    key = (level, x, y, source_size)
+                    if key in seen or mask_coverage(mask, x, y, extent, slide.dimensions) < cutoff:
+                        continue
+                    with slide.read_region((x, y), level, (source_size, source_size)) as region:
+                        rgb = region.convert("RGB")
+                    if source_size != 224:
+                        rgb = rgb.resize((224, 224), Image.Resampling.BILINEAR)
+                    raw = np.asarray(rgb, dtype=np.float32)
+                    yield np.rint(255 * np.power(raw / 255, .9)).astype(np.uint8), (x, y, level, ds)
+                    seen.add(key)
+        if len(seen) >= config.MIN_PATCHES:
+            break
+
+
 def extract(slide, output, cohort="tcga", objective_power=None):
+    if cohort not in {"tcga", "cgci"}:
+        raise ValueError("Unknown cohort")
     output = Path(output)
     if output.exists():
         raise FileExistsError(output)
@@ -65,7 +128,8 @@ def extract(slide, output, cohort="tcga", objective_power=None):
               for level in (1, 0, 2) if level < slide.level_count])
     fd, temporary = tempfile.mkstemp(prefix=output.stem + "_", suffix=".partial.h5", dir=output.parent)
     os.close(fd)
-    count, seen = 0, set()
+    generate = tcga_patches if cohort == "tcga" else cgci_patches
+    count = 0
     try:
         with h5py.File(temporary, "w") as handle:
             pixels = handle.create_dataset("patches", (0, 224, 224, 3), maxshape=(None, 224, 224, 3),
@@ -76,33 +140,12 @@ def extract(slide, output, cohort="tcga", objective_power=None):
             handle.attrs["specifications"] = json.dumps(specs)
             handle.attrs["source_dimensions"] = slide.dimensions
             handle.attrs["mpp_x"] = slide.properties.get("openslide.mpp-x", "unknown")
-            width, height = slide.dimensions
-            for cutoff in ((.10, .05) if cohort == "tcga" else (.10,)):
-                for level, ds, source_size, magnification in specs:
-                    extent = round(source_size * slide.level_downsamples[level])
-                    stride = max(1, round(dynamic_stride(mask.mean()) * ds))
-                    for y in range(0, height - extent + 1, stride):
-                        for x in range(0, width - extent + 1, stride):
-                            key = (level, x, y, source_size)
-                            threshold = .05 if cohort == "cgci" and count >= 100 else cutoff
-                            if key in seen or mask_coverage(mask, x, y, extent, slide.dimensions) < threshold:
-                                continue
-                            raw = np.asarray(slide.read_region((x, y), level, (source_size, source_size)).convert("RGB"))
-                            if cohort == "cgci" and raw.mean() > 230:
-                                continue
-                            if source_size != 224:
-                                raw = np.asarray(Image.fromarray(raw).resize((224, 224), Image.Resampling.BILINEAR))
-                            raw = np.rint(255 * np.power(raw.astype(np.float32) / 255, .9)).astype(np.uint8)
-                            pixels.resize(count + 1, axis=0)
-                            coords.resize(count + 1, axis=0)
-                            pixels[count], coords[count] = raw, (x, y, level, ds)
-                            seen.add(key)
-                            count += 1
-                    if cohort == "cgci" and count >= 100:
-                        break
-                if count >= 100:
-                    break
-            if count < 100:
+            for raw, coord in generate(slide, mask, specs):
+                pixels.resize(count + 1, axis=0)
+                coords.resize(count + 1, axis=0)
+                pixels[count], coords[count] = raw, coord
+                count += 1
+            if count < config.MIN_PATCHES:
                 raise ValueError(f"Only {count} tissue patches; case requires QC review")
             handle.attrs["patch_count"] = count
             handle.attrs["normalisation"] = "ImageNet normalisation applied once by dataset loader"
@@ -122,7 +165,7 @@ def main():
     parser.add_argument("--objective-power", type=float)
     args = parser.parse_args()
     import openslide
-    frame = pd.read_csv(args.manifest)
+    frame = pd.read_csv(args.manifest, dtype={"sample_id": str})
     if not {"sample_id", "wsi_path"} <= set(frame) or frame.sample_id.duplicated().any():
         raise ValueError("Require unique patient sample_id and wsi_path")
     for row in frame.itertuples():

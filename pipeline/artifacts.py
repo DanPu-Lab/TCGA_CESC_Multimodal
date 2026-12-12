@@ -4,7 +4,7 @@ import os
 import tempfile
 from pathlib import Path
 import torch
-from pipeline.data import FrozenScaler, order_digest
+from pipeline.data import FrozenScaler, check_partitions, order_digest
 
 
 def sha256_file(path):
@@ -51,8 +51,7 @@ def load_checkpoint(path, expected_mode=None, device="cpu"):
     if meta.get("scaler_fit_partition") != "training_only":
         raise ValueError("Checkpoint has no training-only preprocessing provenance")
     train_ids, test_ids = meta["training_ids"], meta["evaluation_ids"]
-    if set(train_ids) & set(test_ids):
-        raise ValueError("Checkpoint training and evaluation patient IDs overlap")
+    check_partitions(train_ids, test_ids)
     scaler = None
     if mode != "image":
         filename = meta["scaler_file"]

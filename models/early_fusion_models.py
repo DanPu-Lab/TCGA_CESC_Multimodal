@@ -1,15 +1,13 @@
 import torch
 import torch.nn as nn
-import torchvision.models as models
+from models.backbone import image_backbone
+
 
 class EarlyFusionModel(nn.Module):
     def __init__(self, gene_input_dim, num_classes=2, pretrained=True):
         super().__init__()
         # Image branch
-        resnet = models.resnet50(weights='IMAGENET1K_V1' if pretrained else None)
-        for param in list(resnet.parameters())[:-20]:
-            param.requires_grad = False
-        self.image_encoder = nn.Sequential(*list(resnet.children())[:-1])
+        self.image_encoder = image_backbone(pretrained)
         self.image_attn = nn.Sequential(
             nn.Linear(2048, 128), nn.Tanh(), nn.Linear(128, 1), nn.Softmax(dim=1)
         )

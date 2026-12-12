@@ -26,6 +26,9 @@ result/
 *.h5ad
 *.svs
 *.tsv
+*.h5
+*.csv
+cgci_processed/
 
 # Model checkpoints
 *.pth
