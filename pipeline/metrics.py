@@ -42,20 +42,31 @@ def paired_auc_bootstrap(labels, first, second, n_resamples=1000, seed=123):
     _, b = validate_predictions(labels, second)
     if n_resamples < 100:
         raise ValueError("Use at least 100 patient bootstrap resamples")
-    observed = roc_auc_score(y, a) - roc_auc_score(y, b)
+    auc_a, auc_b = roc_auc_score(y, a), roc_auc_score(y, b)
+    observed = auc_a - auc_b
     rng = np.random.default_rng(seed)
     draws = np.empty(n_resamples)
     for i in range(n_resamples):
         idx = stratified_draw(y, rng)
         draws[i] = roc_auc_score(y[idx], a[idx]) - roc_auc_score(y[idx], b[idx])
-    low, high = np.quantile(draws, [.025, .975])
+    # Stratification fixes the number of positive-negative pairs. Each pair
+    # contributes 0, 1/2 or 1 to the AUROC numerator. Use half-pair units
+    # so floating-point roundoff cannot exclude draws tied at the boundary.
+    n_c1, n_c2 = int((y == 0).sum()), int((y == 1).sum())
+    scale = 2 * n_c1 * n_c2
+    draw_units = np.rint(draws * scale).astype(np.int64)
+    observed_units = round(observed * scale)
+    low, high = np.quantile(draw_units, [.025, .975]) / scale
     # Approximate null distribution centred at zero. Bootstrap replicates are
     # NOT treated as independent patients in a t-test. Add-one correction keeps
     # finite-Monte-Carlo P values nonzero and records their resolution.
-    p = (1 + np.count_nonzero(np.abs(draws - observed) >= abs(observed))) / (n_resamples + 1)
-    return {"difference": float(observed), "ci_low": float(low), "ci_high": float(high),
+    extreme = np.count_nonzero(np.abs(draw_units - observed_units) >= abs(observed_units))
+    p = (1 + extreme) / (n_resamples + 1)
+    return {"auroc_model": float(auc_a), "auroc_baseline": float(auc_b),
+            "difference": float(observed), "ci_low": float(low), "ci_high": float(high),
             "p_two_sided": float(p), "n_patients": len(y), "n_resamples": n_resamples,
-            "p_resolution": 1 / (n_resamples + 1),
+            "seed": seed, "n_extreme": int(extreme), "p_resolution": 1 / (n_resamples + 1),
+            "n_C1": n_c1, "n_C2": n_c2,
             "method": "paired class-stratified percentile CI; centred bootstrap two-sided P"}
 
 
