@@ -136,7 +136,7 @@ def fit(mode, train_ids, evaluation_ids, output, epochs, pretrained=True, final=
                  else nn.CrossEntropyLoss(weight=weight))
     optimizer = torch.optim.Adam(model.parameters(), lr=config.LEARNING_RATE,
                                  weight_decay=config.WEIGHT_DECAY)
-    period = config.CV_EPOCHS[mode]
+    period = config.COSINE_T_MAX[mode]
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=period, eta_min=1e-6)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)

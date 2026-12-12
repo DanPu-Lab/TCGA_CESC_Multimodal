@@ -59,7 +59,9 @@ python cv/train_cv_late_fusion.py
 
 The outer split uses 80% training and 20% held-out patients (seed 42). Five stratified folds use only the training partition. ResNet-50 starts from ImageNet weights. Each visual encoder fine-tunes the last 20 backbone parameter tensors. Augmentation is confined to training.
 
-Adam starts at 1e-4 with weight decay 1e-5. Cosine annealing uses a minimum learning rate of 1e-6 and a period of 50 epochs for unimodal models or 30 for fusion models. Inverse-frequency class weights use each training partition. The gradient norm limit is 1.0. Each fold saves the best validation AUROC checkpoint and stops after 10 epochs without improvement.
+All four models, including CIS-EFF and CIS-LDF, train for up to 50 epochs per cross-validation fold by default. Each fold saves the checkpoint with the highest validation AUROC and stops after 10 epochs without improvement.
+
+Adam starts at 1e-4 with weight decay 1e-5. The cosine scheduler steps once per epoch with `eta_min=1e-6` and `T_max=50` for unimodal models or `T_max=30` for fusion models. Inverse-frequency class weights use each training partition. The gradient norm limit is 1.0.
 
 ## Final fitting and held-out evaluation
 

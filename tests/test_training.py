@@ -28,6 +28,28 @@ def data(tmp_path, monkeypatch):
     return root, ids, frame
 
 
+@pytest.mark.parametrize("mode, t_max", [
+    ("image", 50), ("gene", 50), ("early_fusion", 30), ("late_fusion", 30),
+])
+def test_cv_budget_is_independent_of_cosine_schedule(mode, t_max, tmp_path, monkeypatch):
+    splits = {"train_ids.csv": ["a", "b", "c", "d"], "test_ids.csv": ["e", "f"],
+              "fold_0_train_ids.csv": ["a", "b"], "fold_0_val_ids.csv": ["c", "d"]}
+    monkeypatch.setattr(engine.config, "RESULT_DIR", str(tmp_path))
+    monkeypatch.setattr(engine, "read_ids", lambda path: splits[path.name])
+    monkeypatch.setattr("sys.argv", ["train_cv", "--fold", "0"])
+    budgets = []
+
+    def record_fit(mode, train, val, output, epochs, pretrained):
+        budgets.append(epochs)
+        return {}
+
+    monkeypatch.setattr(engine, "fit", record_fit)
+    engine.training_main(mode, stage="cv")
+    assert budgets == [50]
+    assert engine.config.COSINE_T_MAX[mode] == t_max
+    assert engine.config.PATIENCE == 10
+
+
 def test_final_training_does_not_evaluate_or_select_on_test(data, tmp_path, monkeypatch):
     root, ids, frame = data
     def forbidden(*args, **kwargs):
